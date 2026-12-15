@@ -12,19 +12,21 @@ Endpoints:
   GET  /captcha/screenshot?port=9222
   GET  /captcha/bounds?port=9222
   GET  /health
+  /tests, /runs           skill regression tests — see lib/regress_api.py
 """
 
 import json
 import os
 import subprocess
 import sys
-from http.server import HTTPServer, BaseHTTPRequestHandler
+import threading
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, "/app")
 from lib.browser import start_chrome, stop_chrome, chrome_alive, capture_screenshot
 from lib.captcha import find_captcha_bounds, capture_captcha_screenshot
-from lib import state
+from lib import state, regress, regress_api
 
 
 def _cli_argv(argv):
@@ -49,6 +51,11 @@ def _stage_form(form):
     return dest
 
 
+# The server is threaded so long regression runs don't block it, but the
+# original endpoints drive shared Chromes and were always serialized: keep that.
+_SERIAL = threading.Lock()
+
+
 class Handler(BaseHTTPRequestHandler):
     def _json_response(self, status, data):
         self.send_response(status)
@@ -68,9 +75,44 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         return json.loads(self.rfile.read(length)) if length else {}
 
+    def _regress(self, method):
+        """Serve /tests* and /runs*; True if handled."""
+        parsed = urlparse(self.path)
+        if not parsed.path.startswith(("/tests", "/runs")):
+            return False
+        try:
+            body = self._read_body() if method in ("POST", "PUT") else {}
+        except ValueError:
+            self._json_response(400, {"error": "body is not JSON"})
+            return True
+        out = regress_api.handle(method, parsed.path, body, parse_qs(parsed.query))
+        if out is None:
+            return False
+        self._json_response(*out)
+        return True
+
+    def do_DELETE(self):
+        try:
+            if not self._regress("DELETE"):
+                self._json_response(404, {"error": "not found"})
+        except Exception as e:
+            self._json_response(500, {"error": str(e)})
+
     def do_GET(self):
         parsed = urlparse(self.path)
 
+        if parsed.path.startswith(("/tests", "/runs")):
+            try:
+                if self._regress("GET"):
+                    return
+            except Exception as e:
+                self._json_response(500, {"error": str(e)})
+                return
+
+        with _SERIAL:
+            self._legacy_get(parsed)
+
+    def _legacy_get(self, parsed):
         if parsed.path == "/health":
             self._json_response(200, {"status": "ok"})
 
@@ -128,6 +170,16 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def do_POST(self):
+        try:
+            if self._regress("POST"):
+                return
+        except Exception as e:
+            self._json_response(500, {"error": str(e)})
+            return
+        with _SERIAL:
+            self._legacy_post()
+
+    def _legacy_post(self):
         try:
             body = self._read_body()
 
@@ -251,12 +303,14 @@ def _api_port():
 def main():
     from lib import reaper
     if reaper.IDLE_TTL > 0:
-        import threading
         threading.Thread(target=reaper.run_loop, daemon=True).start()
         print(f"idle reaper on (BSESSION_IDLE_TTL={reaper.IDLE_TTL}s)")
 
+    regress.recover_stale_runs()
+
     port = _api_port()
-    server = HTTPServer(("0.0.0.0", port), Handler)
+    # Threaded: a regression run can take minutes; /runs/<id> must stay answerable.
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     print(f"bsession API listening on port {port}")
     server.serve_forever()
 

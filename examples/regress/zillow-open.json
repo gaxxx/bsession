@@ -1,0 +1,64 @@
+{
+  "bsession_tests": 1,
+  "exported_at": 0,
+  "tests": [
+    {
+      "name": "zillow-open",
+      "description": "Open zillow.com landing page; expect search box, not a bot wall",
+      "skill_id": "zillow-open",
+      "script": "#!/usr/bin/env bash\n# Open zillow.com and report what the landing page looks like.\nset -uo pipefail\nexport BSESSION_FORM=\"$1\"\nURL=$(bsession form get url)\n\nbsession nav \"$URL\" --wait 8\nbsession wait-for 'heading|textbox|combobox|Press & Hold' --timeout 20 --interval 2\n\nBLOCKED=false\nif bsession find 'Press & Hold|Access to this page has been denied|verify you are a human' >/dev/null 2>&1; then\n  BLOCKED=true\nfi\nHEADING=$(bsession extract 'heading \"([^\"]+)\"' --max-lines 1 2>/dev/null || echo \"\")\nSEARCH=false\nif bsession find 'combobox|searchbox|textbox' >/dev/null 2>&1; then SEARCH=true; fi\n\njq -cn --arg url \"$URL\" --arg h \"$HEADING\" --argjson b \"$BLOCKED\" --argjson s \"$SEARCH\" \\\n  '{site: \"zillow\", url: $url, blocked: $b, has_search: $s, heading: $h}'\n",
+      "form": {
+        "name": "home",
+        "content": "url = \"https://www.zillow.com/\"\n"
+      },
+      "mutation": "readonly",
+      "profile": null,
+      "compare": {
+        "keys": [
+          "site",
+          "blocked",
+          "has_search"
+        ],
+        "ignore": []
+      },
+      "timeout": 180,
+      "baseline": {
+        "steps": [
+          {
+            "cmd": "form get",
+            "status": "ok"
+          },
+          {
+            "cmd": "nav",
+            "status": "ok"
+          },
+          {
+            "cmd": "wait-for",
+            "status": "ok"
+          },
+          {
+            "cmd": "find",
+            "status": "fail"
+          },
+          {
+            "cmd": "extract",
+            "status": "ok"
+          },
+          {
+            "cmd": "find",
+            "status": "ok"
+          }
+        ],
+        "result": {
+          "site": "zillow",
+          "url": "https://www.zillow.com/",
+          "blocked": false,
+          "has_search": true,
+          "heading": "Rentals. Homes. Agents. Loans."
+        },
+        "exit_code": 0,
+        "created_at": 1797296498.5608833
+      }
+    }
+  ]
+}

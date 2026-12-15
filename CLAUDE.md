@@ -30,6 +30,8 @@ exposes browser primitives — Claude/run.sh chains them to drive automation.
 │   ├── bypass/cloudflare.py # Cloudflare detection + bypass helpers
 │   ├── notify.py            # webhook helper
 │   ├── captcha.py           # captcha bounding box / screenshot
+│   ├── regress.py           # skill regression tests (definitions, runs, baselines)
+│   ├── regress_api.py       # /tests + /runs HTTP routes
 │   └── api.py               # HTTP API on container port 18000
 ├── Dockerfile
 ├── docker-compose.yml
@@ -166,3 +168,29 @@ GET  /captcha/screenshot?port=9222   — PNG of captcha bounding box
 GET  /captcha/bounds?port=9222       — captcha bounding box JSON
 GET  /health
 ```
+
+## Skill regression tests (HTTP only)
+
+A test = a snapshot of a skill's `run.sh` + one `form.toml`, stored in `state.db`
+(`regress_*` tables). Running it executes the script with `BSESSION_TEST_RUN` set,
+so `lib.cli` records every primitive as a step (cmd, redacted args, exit code,
+duration). A run is judged against the promoted baseline: step-status sequence +
+exit code must match; result JSON keys in `compare.keys` must be equal,
+`compare.patterns` must match, other baseline keys need only be present
+(`compare.ignore` skips a key). Page text, refs and timings are ignored.
+
+```
+GET    /tests                      POST /tests            (spec or {"from_skill": {"dir","form"}})
+GET    /tests/<name>               DELETE /tests/<name>
+POST   /tests/<name>/run           {"allow_mutation": false, "wait": false}
+POST   /tests/<name>/baseline      {"run_id": "..."}   (default: latest finished run)
+GET    /tests/<name>/runs          GET  /runs/<run_id>   (steps + diffs)
+POST   /tests/run-all              GET  /tests/export     POST /tests/import
+```
+
+- **Mutation policy**: `mutation = "mutating"` tests (submit/post/pay) run only with
+  `allow_mutation: true` and are skipped by run-all.
+- **Isolation**: each test runs in profile `test-<name>` by default; one run per
+  profile at a time (409 otherwise).
+- **Export/import** carries definitions, forms and baselines — not run history or
+  browser profiles. Example bundle: `examples/regress/zillow-open.json`.

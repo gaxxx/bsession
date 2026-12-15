@@ -434,7 +434,45 @@ def build_parser():
     return p
 
 
+class _Tee:
+    """stdout wrapper that keeps a copy of what a traced primitive printed."""
+
+    def __init__(self, inner):
+        self.inner, self.buf = inner, []
+
+    def write(self, s):
+        self.buf.append(s)
+        return self.inner.write(s)
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
 def main(argv=None):
+    """Entry point. Under a regression-test run (BSESSION_TEST_RUN set) every
+    primitive is recorded as a step: cmd, redacted args, exit code, duration."""
+    run_id = os.environ.get("BSESSION_TEST_RUN")
+    if not run_id:
+        return _dispatch(argv)
+    from lib import regress
+    raw = list(sys.argv[1:] if argv is None else argv)
+    tee, real = _Tee(sys.stdout), sys.stdout
+    sys.stdout = tee
+    t0, code = time.time(), 0
+    try:
+        _dispatch(argv)
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        raise
+    except BaseException:
+        code = 1
+        raise
+    finally:
+        sys.stdout = real
+        regress.record_step(run_id, raw, code, time.time() - t0, "".join(tee.buf))
+
+
+def _dispatch(argv=None):
     args = build_parser().parse_args(argv)
     ctx = form.resolve(form_path=args.form, profile_override=args.profile)
 
